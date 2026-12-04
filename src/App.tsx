@@ -21,10 +21,12 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  APP_VERSION,
   DEFAULT_SESSION_PERMISSIONS,
   formatDeviceId,
   isValidDeviceId,
   normalizeDeviceId,
+  PROTOCOL_VERSION,
 } from './shared/identity.js';
 import { TRANSLATIONS } from './shared/i18n.js';
 import type {
@@ -39,7 +41,7 @@ import type {
   WindowInfo,
   WorkspaceEntry,
 } from './shared/index.js';
-import type { SignalingClient } from './signalingClient';
+import type { ServerHealthInfo, SignalingClient } from './signalingClient';
 import {
   isLanModeContext,
   loadPrefs,
@@ -62,6 +64,8 @@ export function App() {
   const [prefs, setPrefs] = useState<ClientPreferences>(() => loadPrefs());
   const [step, setStep] = useState<ScreenStep>('landing');
   const [signalingOnline, setSignalingOnline] = useState(false);
+  const [serverInfo, setServerInfo] = useState<ServerHealthInfo | null>(null);
+  const [swUpdateWorker, setSwUpdateWorker] = useState<ServiceWorker | null>(null);
   const [nearby, setNearby] = useState<NearbyDevice[]>([]);
   const [scanningNearby, setScanningNearby] = useState(() => isLanModeContext());
   const [pcIdInput, setPcIdInput] = useState('');
@@ -476,9 +480,15 @@ export function App() {
         setStep('landing');
       },
       onStatusChange: (connected) => setSignalingOnline(connected),
+      onServerInfo: (info) => setServerInfo(info),
       onError: (message, code) => {
-        if (code === 'DESKTOP_OUTDATED') {
-          setErrorMsg(TRANSLATIONS[prefsRef.current.locale].updateDesktopRequired);
+        if (code === 'DESKTOP_OUTDATED' || code === 'SERVER_OUTDATED') {
+          setErrorMsg(
+            message ||
+              (code === 'SERVER_OUTDATED'
+                ? TRANSLATIONS[prefsRef.current.locale].serverOutdatedError
+                : TRANSLATIONS[prefsRef.current.locale].updateDesktopRequired),
+          );
           setStep('landing');
           return;
         }
@@ -531,8 +541,15 @@ export function App() {
       setPcIdInput(formatDeviceId(qrId));
     }
 
+    const onSwUpdate = (ev: Event) => {
+      const worker = (ev as CustomEvent<{ worker?: ServiceWorker }>).detail?.worker;
+      if (worker) setSwUpdateWorker(worker);
+    };
+    window.addEventListener('phonedesk-sw-update', onSwUpdate);
+
     return () => {
       disposed = true;
+      window.removeEventListener('phonedesk-sw-update', onSwUpdate);
       clearIceRestartTimer();
       rtcRef.current?.close();
       signalingRef.current?.disconnect();
@@ -764,6 +781,31 @@ export function App() {
         className="mx-auto max-w-2xl px-3 sm:px-4 py-5 space-y-5"
         style={{ paddingBottom: 'max(24px, env(safe-area-inset-bottom))' }}
       >
+        {swUpdateWorker && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-4 py-3 text-sm">
+            <span className="font-medium text-[var(--text-primary)]">{t.newVersionAvailable}</span>
+            <button
+              type="button"
+              onClick={() => {
+                const reload = () => window.location.reload();
+                if ('serviceWorker' in navigator) {
+                  navigator.serviceWorker.addEventListener('controllerchange', reload, { once: true });
+                }
+                swUpdateWorker.postMessage({ type: 'SKIP_WAITING' });
+                setSwUpdateWorker(null);
+                window.setTimeout(reload, 1200);
+              }}
+              className="shrink-0 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-slate-950 cursor-pointer"
+            >
+              {t.refreshNow}
+            </button>
+          </div>
+        )}
+        {serverInfo && serverInfo.protocolVersion < PROTOCOL_VERSION && (
+          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs font-medium text-amber-400">
+            {t.serverOutdatedError} (Server V{serverInfo.protocolVersion}, Mobile V{PROTOCOL_VERSION})
+          </div>
+        )}
         {errorMsg && (
           <div className="rounded-2xl border border-red-500/35 bg-[var(--danger-soft)] px-4 py-3 text-sm text-[var(--danger)]">
             {errorMsg}
@@ -1066,6 +1108,30 @@ export function App() {
                 placeholder="wss://signal.example.com"
                 className="mt-1 h-11 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 font-mono text-xs outline-none focus:border-[var(--accent)]"
               />
+            </div>
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 text-xs space-y-1">
+              <div className="flex items-center justify-between text-[var(--text-muted)]">
+                <span>{t.appVersionLabel}</span>
+                <span className="font-mono text-[var(--text-primary)]">v{APP_VERSION}</span>
+              </div>
+              <div className="flex items-center justify-between text-[var(--text-muted)]">
+                <span>{t.protocolVersionLabel}</span>
+                <span className="font-mono text-[var(--text-primary)]">V{PROTOCOL_VERSION}</span>
+              </div>
+              <div className="flex items-center justify-between text-[var(--text-muted)]">
+                <span>{t.serverProtocolLabel}</span>
+                <span
+                  className={`font-mono ${
+                    serverInfo && serverInfo.protocolVersion < PROTOCOL_VERSION
+                      ? 'text-amber-400'
+                      : 'text-[var(--text-primary)]'
+                  }`}
+                >
+                  {serverInfo
+                    ? `V${serverInfo.protocolVersion} (${serverInfo.commit || serverInfo.appVersion})`
+                    : '—'}
+                </span>
+              </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button

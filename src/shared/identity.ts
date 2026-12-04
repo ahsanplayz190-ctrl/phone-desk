@@ -1,6 +1,7 @@
 // AUTO-SYNCED FROM shared/src — do not edit directly; run `npm run sync:shared` from repo root.
 export const DEVICE_ID_LENGTH = 9;
 export const DEVICE_ID_REGEX = /^\d{9}$/;
+export const APP_VERSION = '2.0.0';
 export const PROTOCOL_VERSION = 2;
 export const MIN_SUPPORTED_PROTOCOL = 2;
 

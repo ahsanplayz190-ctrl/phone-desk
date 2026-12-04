@@ -248,6 +248,8 @@ export const SignalingRegisteredMsgSchema = z.object({
   type: z.literal('registered'),
   deviceId: z.string().regex(DEVICE_ID_REGEX),
   serverTime: z.number().int(),
+  protocolVersion: z.number().int().min(1).optional(),
+  serverVersion: z.string().max(32).optional(),
   publicIpHint: z.string().max(64).optional(),
   iceServers: z.array(IceServerConfigSchema),
 });

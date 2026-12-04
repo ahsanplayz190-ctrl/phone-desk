@@ -97,3 +97,40 @@ test('V2 Trusted keys use non-extractable ECDSA P-256 in IndexedDB and lazy-load
   assert.ok(files.some((f) => f.startsWith('AppModeView-')));
   assert.ok(files.some((f) => f.startsWith('WorkspaceExplorer-')));
 });
+
+test('PWA auto-update headers, service worker no-store strategy, and V2 protocol/server version diagnostics', () => {
+  const vercel = JSON.parse(fs.readFileSync(path.join(webRoot, 'vercel.json'), 'utf8'));
+  const headerBySource = Object.fromEntries(
+    (vercel.headers || []).map((entry) => [
+      entry.source,
+      Object.fromEntries((entry.headers || []).map((h) => [h.key.toLowerCase(), h.value])),
+    ]),
+  );
+  for (const route of ['/', '/index.html', '/sw.js']) {
+    assert.ok(headerBySource[route], `Missing explicit header rule for ${route} in vercel.json`);
+    assert.match(headerBySource[route]['cache-control'] || '', /no-cache.*no-store|no-store/i);
+  }
+
+  const swSrc = fs.readFileSync(path.join(webRoot, 'public', 'sw.js'), 'utf8');
+  assert.match(swSrc, /CACHE_NAME\s*=\s*['"]phonedesk-shell-v2-/);
+  assert.match(swSrc, /cache:\s*['"]no-store['"]/);
+  assert.match(swSrc, /SKIP_WAITING/);
+  assert.match(swSrc, /clients\.claim\(\)/);
+
+  const mainSrc = fs.readFileSync(path.join(webRoot, 'src', 'main.tsx'), 'utf8');
+  assert.match(mainSrc, /updateViaCache:\s*['"]none['"]/);
+  assert.match(mainSrc, /phonedesk-sw-update/);
+
+  const sigSrc = fs.readFileSync(path.join(webRoot, 'src', 'signalingClient.ts'), 'utf8');
+  assert.match(sigSrc, /probeServerHealth/);
+  assert.match(sigSrc, /SERVER_OUTDATED/);
+  assert.match(sigSrc, /DESKTOP_OUTDATED/);
+  assert.match(sigSrc, /protocolVersion:\s*PROTOCOL_VERSION/);
+
+  const appSrc = fs.readFileSync(path.join(webRoot, 'src', 'App.tsx'), 'utf8');
+  assert.match(appSrc, /APP_VERSION/);
+  assert.match(appSrc, /PROTOCOL_VERSION/);
+  assert.match(appSrc, /serverProtocolLabel/);
+  assert.match(appSrc, /newVersionAvailable/);
+  assert.match(appSrc, /SERVER_OUTDATED/);
+});

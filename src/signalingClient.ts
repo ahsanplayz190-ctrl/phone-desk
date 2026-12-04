@@ -1,4 +1,5 @@
 import {
+  APP_VERSION,
   bytesToHex,
   computeChallengeProof,
   deriveSecretVerifier,
@@ -15,6 +16,12 @@ import {
 import { isLanModeContext } from './storage.js';
 import { getOrCreateDeviceKeyRecord, signTrustedAuthChallenge } from './trustedKeys';
 
+export interface ServerHealthInfo {
+  protocolVersion: number;
+  appVersion: string;
+  commit?: string;
+}
+
 export type AuthFlowCallbacks = {
   onNearbyDevices: (devices: NearbyDevice[]) => void;
   onChallenge: (challenge: Extract<SignalingMessage, { type: 'connect_challenge' }>) => void;
@@ -24,6 +31,7 @@ export type AuthFlowCallbacks = {
   onWebRtcIce: (msg: Extract<SignalingMessage, { type: 'webrtc_ice' }>) => void;
   onSessionEnd: (reason: string) => void;
   onStatusChange: (connected: boolean, activeEndpoint: string) => void;
+  onServerInfo?: (info: ServerHealthInfo | null) => void;
   onError: (message: string, code?: string) => void;
 };
 
@@ -51,8 +59,46 @@ export class SignalingClient {
   private intentionallyClosed = false;
   private reconnectTimer: number | null = null;
   private reconnectDelayMs = 1500;
+  private serverInfo: ServerHealthInfo | null = null;
+  private activeRouteMode: RouteMode = 'p2p';
 
   constructor(private readonly callbacks: AuthFlowCallbacks) {}
+
+  getServerInfo(): ServerHealthInfo | null {
+    return this.serverInfo;
+  }
+
+  async probeServerHealth(wsUrl: string): Promise<ServerHealthInfo | null> {
+    if (!wsUrl) return null;
+    try {
+      const httpBase = wsUrl.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:');
+      if (window.location.protocol === 'https:' && httpBase.startsWith('http://')) {
+        return null;
+      }
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 3000);
+      const res = await fetch(`${httpBase}/healthz`, { cache: 'no-store', signal: controller.signal });
+      window.clearTimeout(timer);
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        ok?: boolean;
+        protocolVersion?: number;
+        appVersion?: string;
+        commit?: string;
+      };
+      if (!json || json.ok !== true) return null;
+      const info: ServerHealthInfo = {
+        protocolVersion: typeof json.protocolVersion === 'number' ? json.protocolVersion : 1,
+        appVersion: json.appVersion || '1.x',
+        commit: json.commit,
+      };
+      this.serverInfo = info;
+      this.callbacks.onServerInfo?.(info);
+      return info;
+    } catch {
+      return null;
+    }
+  }
 
   getEndpointUrl(): string {
     return this.endpointUrl;
@@ -127,6 +173,7 @@ export class SignalingClient {
         window.clearTimeout(timer);
         this.reconnectDelayMs = 1500;
         this.callbacks.onStatusChange(true, wsUrl);
+        void this.probeServerHealth(wsUrl);
         if (!settled) {
           settled = true;
           resolve();
@@ -167,10 +214,21 @@ export class SignalingClient {
           case 'connect_challenge':
             if (!msg.protocolVersion || msg.protocolVersion < MIN_SUPPORTED_PROTOCOL) {
               this.currentChallenge = null;
-              this.callbacks.onError(
-                'Please update the PhoneDesk desktop app to V2 to connect.',
-                'DESKTOP_OUTDATED',
-              );
+              if (
+                this.activeRouteMode !== 'lan' &&
+                this.serverInfo &&
+                this.serverInfo.protocolVersion < MIN_SUPPORTED_PROTOCOL
+              ) {
+                this.callbacks.onError(
+                  `Signaling server is V${this.serverInfo.protocolVersion} (outdated), mobile app is V${PROTOCOL_VERSION} (${APP_VERSION}). Redeploy the Render signaling server.`,
+                  'SERVER_OUTDATED',
+                );
+              } else {
+                this.callbacks.onError(
+                  `Desktop PC app is V${msg.protocolVersion ?? 1}, mobile app is V${PROTOCOL_VERSION} (${APP_VERSION}). Please update the PhoneDesk desktop app.`,
+                  'DESKTOP_OUTDATED',
+                );
+              }
               return;
             }
             this.currentChallenge = msg;
@@ -240,6 +298,7 @@ export class SignalingClient {
       for (const ip of lanCandidate.lanAddresses) {
         try {
           await this.connectEndpoint(`ws://${ip}:${lanCandidate.lanPort}`);
+          this.activeRouteMode = 'lan';
           return 'lan';
         } catch {
           // Try next LAN interface or fall back to signaling server
@@ -247,6 +306,13 @@ export class SignalingClient {
       }
     }
     await this.connectEndpoint(defaultSignalingUrl);
+    this.activeRouteMode = 'p2p';
+    const health = await this.probeServerHealth(defaultSignalingUrl);
+    if (health && health.protocolVersion < MIN_SUPPORTED_PROTOCOL) {
+      throw new Error(
+        `Signaling server is V${health.protocolVersion} (outdated); mobile app is V${PROTOCOL_VERSION}. Redeploy the Render signaling server.`,
+      );
+    }
     return 'p2p';
   }
 
