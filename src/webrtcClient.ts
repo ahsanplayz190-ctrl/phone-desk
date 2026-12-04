@@ -186,7 +186,7 @@ export class WebRtcClient {
     this.sendControl({ type: 'quality_preset_set', preset });
   }
 
-  async sendFile(file: File): Promise<void> {
+  async sendFile(file: File, targetDir?: string): Promise<void> {
     const ch = this.filesChannel;
     if (!ch || ch.readyState !== 'open') return;
     if (file.size > MAX_TRANSFER_BYTES) return;
@@ -212,6 +212,7 @@ export class WebRtcClient {
         size: file.size,
         mimeType: file.type || 'application/octet-stream',
         totalChunks,
+        ...(targetDir ? { targetDir } : {}),
       }),
     );
 

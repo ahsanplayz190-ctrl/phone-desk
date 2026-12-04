@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ClipboardPaste,
+  Crown,
   KeyRound,
   Languages,
   Laptop,
@@ -11,25 +12,39 @@ import {
   QrCode,
   RefreshCw,
   Settings,
+  ShieldCheck,
   Smartphone,
   Sun,
+  Trash2,
   Wifi,
   WifiOff,
   Zap,
 } from 'lucide-react';
-import { formatDeviceId, isValidDeviceId, normalizeDeviceId } from './shared/identity.js';
+import {
+  DEFAULT_SESSION_PERMISSIONS,
+  formatDeviceId,
+  isValidDeviceId,
+  normalizeDeviceId,
+} from './shared/identity.js';
 import { TRANSLATIONS } from './shared/i18n.js';
 import type {
+  AppState,
+  DevicePermissions,
   MonitorInfo,
   NearbyDevice,
+  PowerActionType,
   RouteMode,
+  SecondaryDisplayStatus,
   SessionStatus,
   WindowInfo,
+  WorkspaceEntry,
 } from './shared/index.js';
 import type { SignalingClient } from './signalingClient';
 import {
   isLanModeContext,
   loadPrefs,
+  pushCommandHistory,
+  removeSavedPc,
   savePrefs,
   upsertSavedPc,
   type ClientPreferences,
@@ -59,6 +74,7 @@ export function App() {
     unattended?: boolean;
   } | null>(null);
   const [secretInput, setSecretInput] = useState('');
+  const [rememberDevice, setRememberDevice] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [noticeMsg, setNoticeMsg] = useState('');
   const [lockoutSec, setLockoutSec] = useState(0);
@@ -73,13 +89,42 @@ export function App() {
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
   const [activeMonitorId, setActiveMonitorId] = useState('');
   const [windows, setWindows] = useState<WindowInfo[]>([]);
+  const [activeWindowId, setActiveWindowId] = useState<string | undefined>(undefined);
   const [sessionStatus, setSessionStatus] = useState<SessionStatus | null>(null);
+  const [permissions, setPermissions] = useState<DevicePermissions>(DEFAULT_SESSION_PERMISSIONS);
+  const [secondaryStatus, setSecondaryStatus] = useState<SecondaryDisplayStatus | null>(null);
+  const [appState, setAppState] = useState<AppState | null>(null);
+  const [appActionFeedback, setAppActionFeedback] = useState('');
+  const [workspaceList, setWorkspaceList] = useState<{
+    rootPath: string;
+    currentPath: string;
+    entries: WorkspaceEntry[];
+    error?: string;
+  } | null>(null);
+  const [workspaceFile, setWorkspaceFile] = useState<{
+    path: string;
+    content: string;
+    language: string;
+    truncated: boolean;
+    writable: boolean;
+    error?: string;
+  } | null>(null);
+  const [workspaceDiff, setWorkspaceDiff] = useState<{
+    path: string;
+    diff: string;
+    error?: string;
+  } | null>(null);
   const [receivedFiles, setReceivedFiles] = useState<
     Array<{ name: string; url: string; size: number }>
   >([]);
   const [fileProgress, setFileProgress] = useState<FileProgressState | null>(null);
   const [clipboardFromPc, setClipboardFromPc] = useState('');
-  const [powerFeedback, setPowerFeedback] = useState('');
+  const [powerFeedback, setPowerFeedback] = useState<{
+    action: PowerActionType;
+    ok: boolean;
+    message?: string;
+    wolHint?: boolean;
+  } | null>(null);
 
   const lanContext = isLanModeContext();
 
@@ -91,7 +136,7 @@ export function App() {
   sessionTokenRef.current = sessionToken;
   const receivedUrlsRef = useRef<string[]>([]);
   const iceRestartTimerRef = useRef<number | null>(null);
-  const pendingRetrySecretRef = useRef<string | null>(null);
+  const pendingRetrySecretRef = useRef<{ secret: string; remember: boolean } | null>(null);
 
   const signalingRef = useRef<SignalingClient | null>(null);
   const rtcRef = useRef<WebRtcClient | null>(null);
@@ -126,7 +171,14 @@ export function App() {
     setSessionStatus(null);
     setMonitors([]);
     setWindows([]);
-    setPowerFeedback('');
+    setActiveWindowId(undefined);
+    setSecondaryStatus(null);
+    setAppState(null);
+    setAppActionFeedback('');
+    setWorkspaceList(null);
+    setWorkspaceFile(null);
+    setWorkspaceDiff(null);
+    setPowerFeedback(null);
   };
 
   const disconnectSession = () => {
@@ -142,6 +194,11 @@ export function App() {
     setStats(null);
     cleanupSessionState();
     setStep('landing');
+  };
+
+  const showTempFeedback = (msg: string) => {
+    setAppActionFeedback(msg);
+    window.setTimeout(() => setAppActionFeedback((cur) => (cur === msg ? '' : cur)), 3200);
   };
 
   const ensureRtcClient = async (): Promise<WebRtcClient> => {
@@ -174,19 +231,80 @@ export function App() {
         }
       },
       onControlMessage: (msg) => {
-        if (msg.type === 'monitors_list') {
-          setMonitors(msg.monitors);
-          setActiveMonitorId(msg.activeMonitorId);
-        } else if (msg.type === 'windows_list') {
-          setWindows(msg.windows);
-        } else if (msg.type === 'session_status') {
-          setSessionStatus(msg);
-          setActiveMonitorId(msg.activeMonitorId);
-        } else if (msg.type === 'clipboard_sync') {
-          setClipboardFromPc(msg.text);
-          void navigator.clipboard?.writeText?.(msg.text).catch(() => {});
-        } else if (msg.type === 'power_action_result') {
-          setPowerFeedback(msg.message || (msg.ok ? 'Done' : 'Failed'));
+        switch (msg.type) {
+          case 'monitors_list':
+            setMonitors(msg.monitors);
+            setActiveMonitorId(msg.activeMonitorId);
+            break;
+          case 'windows_list':
+            setWindows(msg.windows);
+            if (msg.activeWindowId) setActiveWindowId(msg.activeWindowId);
+            break;
+          case 'window_action_result':
+            if (msg.message) showTempFeedback(msg.message);
+            break;
+          case 'session_status':
+            setSessionStatus(msg);
+            setActiveMonitorId(msg.activeMonitorId);
+            if (msg.permissions) setPermissions(msg.permissions);
+            if (msg.secondaryDisplay) {
+              setSecondaryStatus({
+                type: 'secondary_display_status',
+                ...msg.secondaryDisplay,
+              });
+            }
+            break;
+          case 'secondary_display_status':
+            setSecondaryStatus(msg);
+            break;
+          case 'app_state':
+            setAppState(msg);
+            setActiveWindowId(msg.windowId);
+            break;
+          case 'app_action_result':
+            if (msg.message) showTempFeedback(msg.message);
+            break;
+          case 'workspace_list_result':
+            setWorkspaceList({
+              rootPath: msg.rootPath,
+              currentPath: msg.currentPath,
+              entries: msg.entries,
+              error: msg.error,
+            });
+            break;
+          case 'workspace_file_content':
+            setWorkspaceFile({
+              path: msg.path,
+              content: msg.content,
+              language: msg.language,
+              truncated: msg.truncated,
+              writable: msg.writable,
+              error: msg.error,
+            });
+            break;
+          case 'workspace_file_write_result':
+            showTempFeedback(msg.message || (msg.ok ? 'Saved' : 'Save failed'));
+            break;
+          case 'workspace_diff_result':
+            setWorkspaceDiff({ path: msg.path, diff: msg.diff, error: msg.error });
+            break;
+          case 'permission_denied':
+            showTempFeedback(msg.message);
+            break;
+          case 'clipboard_sync':
+            setClipboardFromPc(msg.text);
+            void navigator.clipboard?.writeText?.(msg.text).catch(() => {});
+            break;
+          case 'power_action_result':
+            setPowerFeedback({
+              action: msg.action,
+              ok: msg.ok,
+              message: msg.message,
+              wolHint: msg.wolHint,
+            });
+            break;
+          default:
+            break;
         }
       },
       onStats: (st) => setStats(st),
@@ -195,6 +313,7 @@ export function App() {
         receivedUrlsRef.current.push(url);
         setReceivedFiles((prev) => [{ name, url, size: blob.size }, ...prev]);
         setFileProgress(null);
+        showTempFeedback(`Downloaded ${name}`);
       },
       onFileProgress: (info) => setFileProgress(info),
       onSendIce: (cand) => {
@@ -225,21 +344,40 @@ export function App() {
       onChallenge: async (ch) => {
         const tgt = targetRef.current;
         if (!tgt) return;
-        const retrySecret = pendingRetrySecretRef.current;
-        if (retrySecret !== null) {
+
+        const retry = pendingRetrySecretRef.current;
+        if (retry !== null) {
           pendingRetrySecretRef.current = null;
           try {
             await sig.submitCredentials({
               targetDeviceId: tgt.deviceId,
               clientId: prefsRef.current.clientId,
-              secret: retrySecret,
+              secret: retry.secret,
+              rememberDevice: retry.remember,
             });
             return;
           } catch {
             // Fall through to PIN screen
           }
         }
+
         const saved = prefsRef.current.savedPcs.find((p) => p.deviceId === tgt.deviceId);
+        // 1. Public-key trusted device auth (PIN-less)
+        if (ch.trustedKeyAccepted && saved?.trustedKeyId) {
+          try {
+            await sig.submitCredentials({
+              targetDeviceId: tgt.deviceId,
+              clientId: prefsRef.current.clientId,
+              secret: '',
+              useTrustedKey: true,
+            });
+            return;
+          } catch {
+            // Fall through to PIN screen
+          }
+        }
+
+        // 2. Legacy token fallback if present
         if (ch.trustedTokenAccepted && saved?.trustedTokenId && saved?.trustedTokenSecret) {
           try {
             await sig.submitCredentials({
@@ -254,6 +392,7 @@ export function App() {
             // Fall through to PIN screen
           }
         }
+
         setStep('pin');
       },
       onApprovalPending: () => {
@@ -263,6 +402,22 @@ export function App() {
         if (!res.accepted) {
           if (res.lockoutRemainingMs && res.lockoutRemainingMs > 0) {
             setLockoutSec(Math.ceil(res.lockoutRemainingMs / 1000));
+          }
+          // If trusted key was revoked on PC, clear local trusted marker so next try asks for PIN
+          if (res.reason?.toLowerCase().includes('revoked')) {
+            const existing = prefsRef.current.savedPcs.find(
+              (p) => p.deviceId === res.targetDeviceId,
+            );
+            if (existing) {
+              const updated = upsertSavedPc(prefsRef.current, {
+                ...existing,
+                trustedKeyId: undefined,
+                isPrimary: undefined,
+                trustedTokenId: undefined,
+                trustedTokenSecret: undefined,
+              });
+              setPrefs(updated);
+            }
           }
           setErrorMsg(
             res.attemptsRemaining !== undefined
@@ -277,22 +432,21 @@ export function App() {
         setErrorMsg('');
         setSessionToken(res.sessionToken);
         if (res.routeHint) setActiveRoute(res.routeHint);
+        if (res.permissions) setPermissions(res.permissions);
 
         const tgt = targetRef.current;
+        const prevSaved = prefsRef.current.savedPcs.find((p) => p.deviceId === res.targetDeviceId);
         const nextPrefs = upsertSavedPc(prefsRef.current, {
           deviceId: res.targetDeviceId,
           deviceName: res.deviceName || tgt?.deviceName || `PC ${res.targetDeviceId}`,
-          trustedTokenId:
-            res.trustedDeviceToken?.id ??
-            prefsRef.current.savedPcs.find((p) => p.deviceId === res.targetDeviceId)?.trustedTokenId,
-          trustedTokenSecret:
-            res.trustedDeviceToken?.secret ??
-            prefsRef.current.savedPcs.find((p) => p.deviceId === res.targetDeviceId)
-              ?.trustedTokenSecret,
-          macAddress: tgt?.macAddress,
+          trustedKeyId: res.trustedDeviceRegistered?.keyId ?? prevSaved?.trustedKeyId,
+          isPrimary: res.trustedDeviceRegistered?.isPrimary ?? prevSaved?.isPrimary,
+          trustedTokenId: res.trustedDeviceToken?.id ?? prevSaved?.trustedTokenId,
+          trustedTokenSecret: res.trustedDeviceToken?.secret ?? prevSaved?.trustedTokenSecret,
+          macAddress: tgt?.macAddress ?? prevSaved?.macAddress,
           lastLanHost: tgt?.lanAddresses?.[0]
             ? `${tgt.lanAddresses[0]}:${tgt.lanPort || 47890}`
-            : undefined,
+            : prevSaved?.lastLanHost,
           lastConnectedAt: Date.now(),
         });
         setPrefs(nextPrefs);
@@ -323,6 +477,11 @@ export function App() {
       },
       onStatusChange: (connected) => setSignalingOnline(connected),
       onError: (message, code) => {
+        if (code === 'DESKTOP_OUTDATED') {
+          setErrorMsg(TRANSLATIONS[prefsRef.current.locale].updateDesktopRequired);
+          setStep('landing');
+          return;
+        }
         setErrorMsg(message);
         if (code === 'INVALID_SESSION') {
           rtcRef.current?.close();
@@ -433,11 +592,12 @@ export function App() {
       );
       setActiveRoute(route);
       const saved = prefs.savedPcs.find((p) => p.deviceId === target.deviceId);
-      sig.startConnection({
+      await sig.startConnection({
         targetDeviceId: target.deviceId,
         clientId: prefs.clientId,
         clientName: prefs.clientName,
         trustedTokenId: saved?.trustedTokenId,
+        trustedKeyId: saved?.trustedKeyId,
       });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to reach PC');
@@ -456,11 +616,11 @@ export function App() {
           targetDeviceId: targetDevice.deviceId,
           clientId: prefs.clientId,
           secret,
+          rememberDevice,
         });
       } else {
-        // Previous challenge was consumed; request a fresh challenge nonce and auto-submit
-        pendingRetrySecretRef.current = secret;
-        sig.startConnection({
+        pendingRetrySecretRef.current = { secret, remember: rememberDevice };
+        await sig.startConnection({
           targetDeviceId: targetDevice.deviceId,
           clientId: prefs.clientId,
           clientName: prefs.clientName,
@@ -472,14 +632,29 @@ export function App() {
     }
   };
 
+  const triggerWakeOnLan = async (pc: { deviceName: string; macAddress?: string }) => {
+    if (!pc.macAddress || !prefs.signalingUrl) return;
+    setErrorMsg('');
+    const ok = await signalingRef.current?.sendWakeOnLan(prefs.signalingUrl, pc.macAddress);
+    if (ok) {
+      setNoticeMsg(`Wake-on-LAN packet sent to ${pc.deviceName}`);
+      window.setTimeout(() => setNoticeMsg(''), 4000);
+    } else {
+      setErrorMsg('Wake-on-LAN failed — ensure signaling server is on the same LAN.');
+    }
+  };
+
   const normalizedInput = useMemo(() => normalizeDeviceId(pcIdInput), [pcIdInput]);
 
   if (step === 'session') {
+    const savedMac =
+      targetDevice?.macAddress ||
+      prefs.savedPcs.find((p) => p.deviceId === targetDevice?.deviceId)?.macAddress;
     return (
       <Suspense
         fallback={
           <div className="flex h-[100dvh] items-center justify-center bg-black text-white">
-            <Loader2 className="h-7 w-7 animate-spin text-blue-500" />
+            <Loader2 className="h-7 w-7 animate-spin text-sky-400" />
           </div>
         }
       >
@@ -493,17 +668,34 @@ export function App() {
           monitors={monitors}
           activeMonitorId={activeMonitorId}
           windows={windows}
+          activeWindowId={activeWindowId}
           sessionStatus={sessionStatus}
+          permissions={permissions}
+          secondaryStatus={secondaryStatus}
+          appState={appState}
+          appActionFeedback={appActionFeedback}
+          commandHistory={prefs.commandHistory}
+          snippets={prefs.commandSnippets}
+          workspaceList={workspaceList}
+          workspaceFile={workspaceFile}
+          workspaceDiff={workspaceDiff}
           receivedFiles={receivedFiles}
           fileProgress={fileProgress}
           clipboardFromPc={clipboardFromPc}
           powerFeedback={powerFeedback}
+          canWakeOnLan={Boolean(savedMac && prefs.signalingUrl)}
+          onWakeOnLan={() => {
+            if (targetDevice && savedMac) {
+              void triggerWakeOnLan({ deviceName: targetDevice.deviceName, macAddress: savedMac });
+            }
+          }}
           onInput={(ev) => rtcRef.current?.sendInput(ev)}
           onControl={(msg) => rtcRef.current?.sendControl(msg)}
           onQualityChange={(preset) => rtcRef.current?.setQualityPreset(preset)}
-          onSendFile={(file) => void rtcRef.current?.sendFile(file)}
+          onSendFile={(file, targetDir) => void rtcRef.current?.sendFile(file, targetDir)}
           onCancelTransfer={() => rtcRef.current?.cancelActiveTransfer()}
           onResumeTransfer={() => rtcRef.current?.resumePausedUpload()}
+          onRecordPrompt={(prompt) => setPrefs((cur) => pushCommandHistory(cur, prompt))}
           onDisconnect={disconnectSession}
         />
       </Suspense>
@@ -517,8 +709,8 @@ export function App() {
         style={{ paddingTop: 'env(safe-area-inset-top)' }}
       >
         <div className="mx-auto flex max-w-2xl items-center justify-between gap-2 px-3 sm:px-4 py-2.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-white">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-slate-950 font-bold shadow-xs">
               <Smartphone className="h-4 w-4" />
             </div>
             <div className="min-w-0">
@@ -531,7 +723,7 @@ export function App() {
                   </>
                 ) : (
                   <>
-                    <WifiOff className="h-3 w-3 shrink-0 text-amber-500" />
+                    <WifiOff className="h-3 w-3 shrink-0 text-[var(--amber)]" />
                     <span className="truncate">{t.offline}</span>
                   </>
                 )}
@@ -573,20 +765,20 @@ export function App() {
         style={{ paddingBottom: 'max(24px, env(safe-area-inset-bottom))' }}
       >
         {errorMsg && (
-          <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-500">
+          <div className="rounded-2xl border border-red-500/35 bg-[var(--danger-soft)] px-4 py-3 text-sm text-[var(--danger)]">
             {errorMsg}
           </div>
         )}
         {noticeMsg && (
-          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-500">
+          <div className="rounded-2xl border border-emerald-500/35 bg-[var(--emerald-soft)] px-4 py-3 text-sm text-[var(--emerald)]">
             {noticeMsg}
           </div>
         )}
 
         {step === 'landing' && (
           <>
-            <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5">
-              <h1 className="text-lg font-bold">{t.enterPcId}</h1>
+            <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 shadow-xs">
+              <h1 className="text-lg font-bold tracking-tight">{t.enterPcId}</h1>
               <p className="mt-0.5 text-xs text-[var(--text-muted)]">{t.tagline}</p>
 
               <form
@@ -618,6 +810,7 @@ export function App() {
                       else setPcIdInput(`${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6)}`);
                     }}
                     placeholder="123 456 789"
+                    aria-label={t.enterPcId}
                     className="h-12 min-w-0 flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 sm:px-4 font-mono text-lg sm:text-xl font-bold tracking-wide sm:tracking-wider tabular-nums outline-none focus:border-[var(--accent)]"
                   />
                   <button
@@ -627,9 +820,7 @@ export function App() {
                         const text = await navigator.clipboard.readText();
                         const digits = normalizeDeviceId(text).replace(/\D/g, '').slice(0, 9);
                         if (digits) setPcIdInput(formatDeviceId(digits));
-                      } catch {
-                        // Clipboard read denied
-                      }
+                      } catch {}
                     }}
                     className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] cursor-pointer"
                     aria-label={t.pasteId}
@@ -642,7 +833,7 @@ export function App() {
                 <button
                   type="submit"
                   disabled={!isValidDeviceId(normalizedInput)}
-                  className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] text-sm font-semibold text-white hover:bg-[var(--accent-hover)] disabled:bg-slate-200 disabled:text-slate-600 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 cursor-pointer"
+                  className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] text-sm font-bold text-slate-950 hover:bg-[var(--accent-hover)] disabled:bg-slate-200 disabled:text-slate-600 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 cursor-pointer"
                 >
                   <span>{t.connect}</span>
                   <ArrowRight className="h-4 w-4" />
@@ -650,9 +841,9 @@ export function App() {
               </form>
             </section>
 
-            {/* Nearby PCs: active in local HTTP/LAN QR context, replaced by QR hint on HTTPS Vercel */}
+            {/* Nearby PCs on Wi-Fi */}
             {lanContext ? (
-              <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5">
+              <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 shadow-xs">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold">{t.nearbyPcs}</h2>
                   <button
@@ -679,7 +870,7 @@ export function App() {
                         className="flex min-h-14 w-full items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 text-left hover:border-[var(--accent)] cursor-pointer"
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-[var(--emerald)]">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--emerald-soft)] text-[var(--emerald)]">
                             <Laptop className="h-5 w-5" />
                           </div>
                           <div className="min-w-0">
@@ -689,7 +880,7 @@ export function App() {
                             </div>
                           </div>
                         </div>
-                        <span className="shrink-0 rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-[var(--emerald)]">
+                        <span className="shrink-0 rounded-full bg-[var(--emerald-soft)] px-2.5 py-1 text-xs font-medium text-[var(--emerald)]">
                           {pc.busy ? t.busy : t.online}
                         </span>
                       </button>
@@ -704,8 +895,9 @@ export function App() {
               </section>
             )}
 
+            {/* My PCs (Saved & Trusted) */}
             {prefs.savedPcs.length > 0 && (
-              <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5">
+              <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 shadow-xs">
                 <h2 className="text-sm font-semibold">{t.recentTrustedPcs}</h2>
                 <div className="mt-3 space-y-2.5">
                   {prefs.savedPcs.map((pc: SavedPc) => {
@@ -713,31 +905,27 @@ export function App() {
                     return (
                       <div
                         key={pc.deviceId}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5"
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5"
                       >
-                        <div className="min-w-0">
-                          <div className="truncate text-sm font-semibold">{pc.deviceName}</div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-sm font-semibold">{pc.deviceName}</span>
+                            {pc.trustedKeyId && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                                {pc.isPrimary ? <Crown className="h-3 w-3" /> : <ShieldCheck className="h-3 w-3" />}
+                                <span>{pc.isPrimary ? 'Primary' : 'Trusted'}</span>
+                              </span>
+                            )}
+                          </div>
                           <div className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
                             {formatDeviceId(pc.deviceId)}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           {pc.macAddress && !isOnlineNearby && prefs.signalingUrl && (
                             <button
                               type="button"
-                              onClick={async () => {
-                                setErrorMsg('');
-                                const ok = await signalingRef.current?.sendWakeOnLan(
-                                  prefs.signalingUrl,
-                                  pc.macAddress!,
-                                );
-                                if (ok) {
-                                  setNoticeMsg(`Wake-on-LAN packet sent to ${pc.deviceName}`);
-                                  window.setTimeout(() => setNoticeMsg(''), 4000);
-                                } else {
-                                  setErrorMsg('Wake-on-LAN failed — ensure signaling server is on the same LAN.');
-                                }
-                              }}
+                              onClick={() => void triggerWakeOnLan(pc)}
                               className="inline-flex h-11 items-center gap-1 rounded-xl border border-[var(--border-hairline)] px-3 text-xs font-medium cursor-pointer"
                             >
                               <Zap className="h-3.5 w-3.5 text-amber-500" />
@@ -756,9 +944,17 @@ export function App() {
                                 },
                               );
                             }}
-                            className="h-11 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-white cursor-pointer"
+                            className="h-11 rounded-xl bg-[var(--accent)] px-4 text-xs font-bold text-slate-950 cursor-pointer"
                           >
                             {t.connect}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPrefs((cur) => removeSavedPc(cur, pc.deviceId))}
+                            className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                            aria-label={`Remove ${pc.deviceName}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
                           </button>
                         </div>
                       </div>
@@ -771,7 +967,7 @@ export function App() {
         )}
 
         {step === 'pin' && targetDevice && (
-          <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5">
+          <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 shadow-xs">
             <button
               type="button"
               onClick={() => setStep('landing')}
@@ -796,9 +992,20 @@ export function App() {
                   value={secretInput}
                   onChange={(e) => setSecretInput(e.target.value)}
                   placeholder={t.pinPlaceholder}
+                  aria-label={t.enterPinTitle}
                   className="h-12 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-10 pr-4 text-base outline-none focus:border-[var(--accent)]"
                 />
               </div>
+
+              <label className="flex items-center gap-2.5 text-xs text-[var(--text-secondary)] cursor-pointer min-h-10">
+                <input
+                  type="checkbox"
+                  checked={rememberDevice}
+                  onChange={(e) => setRememberDevice(e.target.checked)}
+                  className="h-4 w-4 accent-[var(--accent)]"
+                />
+                <span>{t.rememberThisDevice}</span>
+              </label>
 
               {lockoutSec > 0 && (
                 <div className="text-xs font-medium text-amber-500">
@@ -809,7 +1016,7 @@ export function App() {
               <button
                 type="submit"
                 disabled={!secretInput.trim() || lockoutSec > 0}
-                className="flex h-12 w-full items-center justify-center rounded-xl bg-[var(--accent)] text-sm font-semibold text-white disabled:bg-slate-200 disabled:text-slate-600 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 cursor-pointer"
+                className="flex h-12 w-full items-center justify-center rounded-xl bg-[var(--accent)] text-sm font-bold text-slate-950 disabled:bg-slate-200 disabled:text-slate-600 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 cursor-pointer"
               >
                 {t.connect}
               </button>
@@ -818,7 +1025,7 @@ export function App() {
         )}
 
         {step === 'waiting' && (
-          <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center">
+          <section className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 text-center shadow-xs">
             <Loader2 className="mx-auto h-9 w-9 animate-spin text-[var(--accent)]" />
             <h2 className="mt-4 text-base font-semibold">{t.waitingApproval}</h2>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
@@ -836,22 +1043,24 @@ export function App() {
       </main>
 
       {showSettingsModal && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-4">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-4 shadow-2xl">
             <h3 className="text-base font-semibold">{t.connectionSettings}</h3>
             <div>
-              <label className="text-xs font-medium text-[var(--text-muted)]">{t.thisPhoneName}</label>
+              <label htmlFor="phone-client-name" className="text-xs font-medium text-[var(--text-muted)]">{t.thisPhoneName}</label>
               <input
+                id="phone-client-name"
                 value={clientNameDraft}
                 onChange={(e) => setClientNameDraft(e.target.value)}
                 className="mt-1 h-11 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-sm outline-none focus:border-[var(--accent)]"
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-[var(--text-muted)]">
+              <label htmlFor="phone-signaling-url" className="text-xs font-medium text-[var(--text-muted)]">
                 {t.signalingServerUrl}
               </label>
               <input
+                id="phone-signaling-url"
                 value={sigUrlDraft}
                 onChange={(e) => setSigUrlDraft(e.target.value)}
                 placeholder="wss://signal.example.com"
@@ -876,7 +1085,7 @@ export function App() {
                   setShowSettingsModal(false);
                   void refreshNearby();
                 }}
-                className="h-11 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-white cursor-pointer"
+                className="h-11 rounded-xl bg-[var(--accent)] px-4 text-xs font-bold text-slate-950 cursor-pointer"
               >
                 {t.saveReconnect}
               </button>

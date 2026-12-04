@@ -7,8 +7,25 @@ export const DisplayModeSchema = z.enum([
   'window-focus',
   'smart-zoom',
   'original',
+  'secondary-display',
 ]);
 export type DisplayMode = z.infer<typeof DisplayModeSchema>;
+
+export const SessionModeSchema = z.enum(['normal', 'app']);
+export type SessionMode = z.infer<typeof SessionModeSchema>;
+
+export const SecondaryDisplayPositionSchema = z.enum(['left', 'right', 'above', 'below']);
+export type SecondaryDisplayPosition = z.infer<typeof SecondaryDisplayPositionSchema>;
+
+export const DevicePermissionsSchema = z.object({
+  viewScreen: z.boolean().default(true),
+  controlInput: z.boolean().default(true),
+  powerActions: z.boolean().default(false),
+  fileAccess: z.boolean().default(true),
+  appMode: z.boolean().default(true),
+  secondaryDisplay: z.boolean().default(true),
+});
+export type DevicePermissions = z.infer<typeof DevicePermissionsSchema>;
 
 export const QualityPresetSchema = z.enum([
   'auto',
@@ -48,6 +65,9 @@ export const HostCapabilitiesSchema = z.object({
   clipboard: z.boolean(),
   powerActions: z.boolean(),
   multiMonitor: z.boolean(),
+  appMode: z.boolean().default(true),
+  virtualDisplay: z.boolean().default(true),
+  protocolVersion: z.number().int().min(1).default(1),
 });
 export type HostCapabilities = z.infer<typeof HostCapabilitiesSchema>;
 
@@ -61,6 +81,7 @@ export const NearbyDeviceSchema = z.object({
   busy: z.boolean(),
   unattended: z.boolean(),
   macAddress: z.string().max(32).optional(),
+  protocolVersion: z.number().int().min(1).optional(),
   lastSeenAt: z.number().int(),
 });
 export type NearbyDevice = z.infer<typeof NearbyDeviceSchema>;
@@ -71,6 +92,7 @@ export const RegisterDesktopMsgSchema = z.object({
   deviceName: z.string().min(1).max(80),
   platform: z.enum(['windows', 'macos', 'linux']).default('windows'),
   appVersion: z.string().min(1).max(32),
+  protocolVersion: z.number().int().min(1).optional(),
   lanAddresses: z.array(z.string().max(64)).max(16),
   lanPort: z.number().int().min(1024).max(65535),
   macAddress: z.string().max(32).optional(),
@@ -104,7 +126,10 @@ export const ConnectRequestMsgSchema = z.object({
   targetDeviceId: z.string().regex(DEVICE_ID_REGEX),
   clientId: z.string().min(4).max(64),
   clientName: z.string().min(1).max(80),
+  protocolVersion: z.number().int().min(1).optional(),
   trustedTokenId: z.string().max(64).optional(),
+  trustedKeyId: z.string().max(64).optional(),
+  publicKeySpki: z.string().max(512).optional(),
   viewport: PhoneViewportSchema,
 });
 
@@ -113,12 +138,14 @@ export const ConnectChallengeMsgSchema = z.object({
   requestId: z.string().min(8).max(64),
   targetDeviceId: z.string().regex(DEVICE_ID_REGEX),
   clientId: z.string().min(4).max(64),
+  protocolVersion: z.number().int().min(1).optional(),
   challengeNonce: z.string().min(16).max(128),
   sessionSalt: z.string().min(16).max(128),
   permanentSalt: z.string().min(16).max(128).optional(),
   requiresApproval: z.boolean(),
   unattendedEnabled: z.boolean(),
   trustedTokenAccepted: z.boolean().default(false),
+  trustedKeyAccepted: z.boolean().default(false),
 });
 
 export const ConnectAuthMsgSchema = z.object({
@@ -126,10 +153,15 @@ export const ConnectAuthMsgSchema = z.object({
   requestId: z.string().min(8).max(64),
   targetDeviceId: z.string().regex(DEVICE_ID_REGEX),
   clientId: z.string().min(4).max(64),
+  protocolVersion: z.number().int().min(1).optional(),
   sessionProof: z.string().min(32).max(128),
   permanentProof: z.string().min(32).max(128).optional(),
   trustedTokenProof: z.string().min(32).max(128).optional(),
   trustedTokenId: z.string().max(64).optional(),
+  trustedKeyId: z.string().max(64).optional(),
+  publicKeySpki: z.string().max(512).optional(),
+  trustedSignature: z.string().max(512).optional(),
+  rememberDevice: z.boolean().optional(),
   viewport: PhoneViewportSchema,
 });
 
@@ -146,6 +178,7 @@ export const ConnectResultMsgSchema = z.object({
   clientId: z.string().min(4).max(64),
   targetDeviceId: z.string().regex(DEVICE_ID_REGEX),
   accepted: z.boolean(),
+  protocolVersion: z.number().int().min(1).optional(),
   reason: z.string().max(240).optional(),
   lockoutRemainingMs: z.number().int().min(0).optional(),
   attemptsRemaining: z.number().int().min(0).optional(),
@@ -155,6 +188,11 @@ export const ConnectResultMsgSchema = z.object({
     id: z.string().max(64),
     secret: z.string().max(128),
   }).optional(),
+  trustedDeviceRegistered: z.object({
+    keyId: z.string().max(64),
+    isPrimary: z.boolean(),
+  }).optional(),
+  permissions: DevicePermissionsSchema.optional(),
   iceServers: z.array(IceServerConfigSchema).optional(),
   routeHint: RouteModeSchema.optional(),
   hostCapabilities: HostCapabilitiesSchema.optional(),

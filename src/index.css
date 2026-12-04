@@ -3,39 +3,82 @@
 
 @layer base {
   :root {
-    --bg-canvas: #f8fafc;
+    --bg-canvas: #f5f7fa;
     --bg-surface: #ffffff;
-    --bg-subtle: #f1f5f9;
-    --border-hairline: #e2e8f0;
-    --text-primary: #0f172a;
-    --text-muted: #475569;
-    --accent: #2563eb;
-    --accent-hover: #1d4ed8;
-    --emerald: #059669;
+    --bg-elevated: #ffffff;
+    --bg-subtle: #eef2f6;
+    --border-hairline: #dce3ec;
+    --border-strong: #c5d0de;
+    --text-primary: #0c1322;
+    --text-secondary: #334155;
+    --text-muted: #526277;
+    --accent: #0284c7;
+    --accent-hover: #0369a1;
+    --accent-soft: rgba(2, 132, 199, 0.12);
+    --emerald: #047857;
+    --emerald-btn: #047857;
+    --emerald-soft: rgba(4, 120, 87, 0.12);
+    --amber: #d97706;
     --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.1);
   }
 
   .dark {
-    --bg-canvas: #0b0f17;
-    --bg-surface: #111827;
-    --bg-subtle: #161f2e;
-    --border-hairline: #222e42;
+    --bg-canvas: #090d14;
+    --bg-surface: #0f1520;
+    --bg-elevated: #141c2b;
+    --bg-subtle: #111827;
+    --border-hairline: #1f2a3d;
+    --border-strong: #2d3c56;
     --text-primary: #f1f5f9;
+    --text-secondary: #cbd5e1;
     --text-muted: #94a3b8;
-    --accent: #3b82f6;
-    --accent-hover: #2563eb;
-    --emerald: #10b981;
+    --accent: #38bdf8;
+    --accent-hover: #0ea5e9;
+    --accent-soft: rgba(56, 189, 248, 0.14);
+    --emerald: #34d399;
+    --emerald-btn: #047857;
+    --emerald-soft: rgba(16, 185, 129, 0.14);
+    --amber: #f59e0b;
     --danger: #ef4444;
+    --danger-soft: rgba(239, 68, 68, 0.14);
   }
 
   html, body, #root {
     min-height: 100%;
     height: 100%;
     margin: 0;
+    overflow-x: hidden;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
     font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans Bengali", sans-serif;
     -webkit-font-smoothing: antialiased;
     overscroll-behavior: none;
+    touch-action: manipulation;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--text-primary);
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
   }
 }

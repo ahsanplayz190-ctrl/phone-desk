@@ -1,6 +1,26 @@
 // AUTO-SYNCED FROM shared/src — do not edit directly; run `npm run sync:shared` from repo root.
 export const DEVICE_ID_LENGTH = 9;
 export const DEVICE_ID_REGEX = /^\d{9}$/;
+export const PROTOCOL_VERSION = 2;
+export const MIN_SUPPORTED_PROTOCOL = 2;
+
+export const DEFAULT_TRUSTED_PERMISSIONS = {
+  viewScreen: true,
+  controlInput: true,
+  powerActions: true,
+  fileAccess: true,
+  appMode: true,
+  secondaryDisplay: true,
+};
+
+export const DEFAULT_SESSION_PERMISSIONS = {
+  viewScreen: true,
+  controlInput: true,
+  powerActions: false,
+  fileAccess: true,
+  appMode: true,
+  secondaryDisplay: true,
+};
 
 export const AUTH_LIMITS = {
   maxFailedAttempts: 5,
@@ -151,4 +171,90 @@ export async function computeChallengeProof(
   );
   const sig = await subtle.sign('HMAC', key, new TextEncoder().encode(challengeNonce));
   return bytesToHex(new Uint8Array(sig));
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+export function base64ToBytes(b64: string): Uint8Array {
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(b64, 'base64'));
+  }
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+export function buildTrustedAuthPayload(params: {
+  challengeNonce: string;
+  requestId: string;
+  targetDeviceId: string;
+  clientId: string;
+}): string {
+  return `PhoneDesk-Auth-v2:${params.challengeNonce}:${params.requestId}:${params.targetDeviceId}:${params.clientId}`;
+}
+
+export async function generateTrustedKeyPair(extractable = false): Promise<CryptoKeyPair> {
+  return globalThis.crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    extractable,
+    ['sign', 'verify'],
+  );
+}
+
+export async function exportPublicKeySpki(publicKey: CryptoKey): Promise<string> {
+  const der = await globalThis.crypto.subtle.exportKey('spki', publicKey);
+  return bytesToBase64(new Uint8Array(der));
+}
+
+export async function computePublicKeyId(spkiBase64: string): Promise<string> {
+  const spkiBytes = base64ToBytes(spkiBase64);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', spkiBytes.buffer as ArrayBuffer);
+  return bytesToHex(new Uint8Array(digest)).slice(0, 24);
+}
+
+export async function signTrustedPayload(privateKey: CryptoKey, payload: string): Promise<string> {
+  const sig = await globalThis.crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    privateKey,
+    new TextEncoder().encode(payload),
+  );
+  return bytesToBase64(new Uint8Array(sig));
+}
+
+export async function verifyTrustedSignature(params: {
+  publicKeySpki: string;
+  signatureBase64: string;
+  payload: string;
+}): Promise<boolean> {
+  try {
+    const spkiBytes = base64ToBytes(params.publicKeySpki);
+    const sigBytes = base64ToBytes(params.signatureBase64);
+    const key = await globalThis.crypto.subtle.importKey(
+      'spki',
+      spkiBytes.buffer as ArrayBuffer,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify'],
+    );
+    return await globalThis.crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      key,
+      sigBytes.buffer as ArrayBuffer,
+      new TextEncoder().encode(params.payload),
+    );
+  } catch {
+    return false;
+  }
 }

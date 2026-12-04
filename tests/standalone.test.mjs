@@ -72,3 +72,23 @@ test('TouchStage separates double-tap dblclick from double-tap-and-drag hold', (
   const rtcSrc = fs.readFileSync(path.join(webRoot, 'src', 'webrtcClient.ts'), 'utf8');
   assert.match(rtcSrc, /256 \* 1024/);
 });
+
+test('V2 Trusted keys use non-extractable ECDSA P-256 in IndexedDB and lazy-loaded App Mode chunks exist', () => {
+  const keysSrc = fs.readFileSync(path.join(webRoot, 'src', 'trustedKeys.ts'), 'utf8');
+  assert.match(keysSrc, /generateTrustedKeyPair\(false\)/);
+  assert.match(keysSrc, /indexedDB\.open/);
+
+  const powerSrc = fs.readFileSync(path.join(webRoot, 'src', 'components', 'PowerSheet.tsx'), 'utf8');
+  assert.match(powerSrc, /holdToConfirm/);
+  assert.match(powerSrc, /cancel_shutdown/);
+
+  const appSrc = fs.readFileSync(path.join(webRoot, 'src', 'App.tsx'), 'utf8');
+  assert.match(appSrc, /updateDesktopRequired/);
+
+  const assetsDir = path.join(webRoot, 'dist', 'assets');
+  assert.ok(fs.existsSync(assetsDir));
+  const files = fs.readdirSync(assetsDir);
+  assert.ok(files.some((f) => f.startsWith('SessionView-')));
+  assert.ok(files.some((f) => f.startsWith('AppModeView-')));
+  assert.ok(files.some((f) => f.startsWith('WorkspaceExplorer-')));
+});

@@ -4,11 +4,19 @@ import type { Locale } from './shared/i18n.js';
 export interface SavedPc {
   deviceId: string;
   deviceName: string;
+  trustedKeyId?: string;
+  isPrimary?: boolean;
   trustedTokenId?: string;
   trustedTokenSecret?: string;
   macAddress?: string;
   lastLanHost?: string;
   lastConnectedAt: number;
+}
+
+export interface CommandSnippet {
+  id: string;
+  label: string;
+  prompt: string;
 }
 
 export interface ClientPreferences {
@@ -18,7 +26,16 @@ export interface ClientPreferences {
   locale: Locale;
   signalingUrl: string;
   savedPcs: SavedPc[];
+  commandHistory: string[];
+  commandSnippets: CommandSnippet[];
 }
+
+const DEFAULT_SNIPPETS: CommandSnippet[] = [
+  { id: 'snip_explain', label: 'Explain code', prompt: 'Explain how this works step by step.' },
+  { id: 'snip_fix', label: 'Fix errors', prompt: 'Find and fix any bugs or type errors in the current workspace.' },
+  { id: 'snip_test', label: 'Run tests', prompt: 'Run the test suite and summarize the results.' },
+  { id: 'snip_diff', label: 'Review changes', prompt: 'Review the current uncommitted git diff for issues.' },
+];
 
 const STORAGE_KEY = 'phonedesk_client_prefs_v1';
 
@@ -89,6 +106,11 @@ export function loadPrefs(): ClientPreferences {
           locale: parsed.locale === 'bn' ? 'bn' : 'en',
           signalingUrl: sig,
           savedPcs: Array.isArray(parsed.savedPcs) ? parsed.savedPcs : [],
+          commandHistory: Array.isArray(parsed.commandHistory) ? parsed.commandHistory.slice(0, 30) : [],
+          commandSnippets:
+            Array.isArray(parsed.commandSnippets) && parsed.commandSnippets.length > 0
+              ? parsed.commandSnippets
+              : DEFAULT_SNIPPETS,
         };
       }
     }
@@ -102,6 +124,8 @@ export function loadPrefs(): ClientPreferences {
     locale: 'en',
     signalingUrl: fallbackSig,
     savedPcs: [],
+    commandHistory: [],
+    commandSnippets: DEFAULT_SNIPPETS,
   };
   savePrefs(fresh);
   return fresh;
@@ -118,6 +142,24 @@ export function savePrefs(prefs: ClientPreferences): void {
 export function upsertSavedPc(prefs: ClientPreferences, pc: SavedPc): ClientPreferences {
   const nextList = [pc, ...prefs.savedPcs.filter((item) => item.deviceId !== pc.deviceId)].slice(0, 12);
   const next = { ...prefs, savedPcs: nextList };
+  savePrefs(next);
+  return next;
+}
+
+export function removeSavedPc(prefs: ClientPreferences, deviceId: string): ClientPreferences {
+  const next = {
+    ...prefs,
+    savedPcs: prefs.savedPcs.filter((item) => item.deviceId !== deviceId),
+  };
+  savePrefs(next);
+  return next;
+}
+
+export function pushCommandHistory(prefs: ClientPreferences, prompt: string): ClientPreferences {
+  const clean = prompt.trim();
+  if (!clean) return prefs;
+  const nextHist = [clean, ...prefs.commandHistory.filter((h) => h !== clean)].slice(0, 30);
+  const next = { ...prefs, commandHistory: nextHist };
   savePrefs(next);
   return next;
 }

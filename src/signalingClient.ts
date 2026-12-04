@@ -2,6 +2,8 @@ import {
   bytesToHex,
   computeChallengeProof,
   deriveSecretVerifier,
+  MIN_SUPPORTED_PROTOCOL,
+  PROTOCOL_VERSION,
   randomHex,
   SignalingMessageSchema,
   type IceServerConfig,
@@ -11,6 +13,7 @@ import {
   type SignalingMessage,
 } from './shared/index.js';
 import { isLanModeContext } from './storage.js';
+import { getOrCreateDeviceKeyRecord, signTrustedAuthChallenge } from './trustedKeys';
 
 export type AuthFlowCallbacks = {
   onNearbyDevices: (devices: NearbyDevice[]) => void;
@@ -162,6 +165,14 @@ export class SignalingClient {
             this.callbacks.onNearbyDevices(msg.devices);
             break;
           case 'connect_challenge':
+            if (!msg.protocolVersion || msg.protocolVersion < MIN_SUPPORTED_PROTOCOL) {
+              this.currentChallenge = null;
+              this.callbacks.onError(
+                'Please update the PhoneDesk desktop app to V2 to connect.',
+                'DESKTOP_OUTDATED',
+              );
+              return;
+            }
             this.currentChallenge = msg;
             this.callbacks.onChallenge(msg);
             break;
@@ -244,22 +255,27 @@ export class SignalingClient {
     this.send({ type: 'discover_nearby' });
   }
 
-  startConnection(params: {
+  async startConnection(params: {
     targetDeviceId: string;
     clientId: string;
     clientName: string;
     trustedTokenId?: string;
-  }): string {
+    trustedKeyId?: string;
+  }): Promise<string> {
     const requestId = `req_${randomHex(8)}`;
     this.pendingRequestId = requestId;
     this.currentChallenge = null;
+    const keyRec = await getOrCreateDeviceKeyRecord();
     this.send({
       type: 'connect_request',
       requestId,
       targetDeviceId: params.targetDeviceId,
       clientId: params.clientId,
       clientName: params.clientName,
+      protocolVersion: PROTOCOL_VERSION,
       trustedTokenId: params.trustedTokenId,
+      trustedKeyId: params.trustedKeyId ?? keyRec?.keyId,
+      publicKeySpki: keyRec?.publicKeySpki,
       viewport: currentPhoneViewport(),
     });
     return requestId;
@@ -269,6 +285,8 @@ export class SignalingClient {
     targetDeviceId: string;
     clientId: string;
     secret: string;
+    rememberDevice?: boolean;
+    useTrustedKey?: boolean;
     trustedTokenId?: string;
     trustedTokenSecret?: string;
   }): Promise<void> {
@@ -279,6 +297,7 @@ export class SignalingClient {
     // Challenge nonces are single-use; clear immediately so retries fetch a fresh challenge
     this.currentChallenge = null;
 
+    const requestId = challenge.requestId || this.pendingRequestId || `req_${randomHex(6)}`;
     const sessionVerifier = await deriveSecretVerifier(params.secret || '', challenge.sessionSalt);
     const sessionProof = await computeChallengeProof(sessionVerifier, challenge.challengeNonce);
 
@@ -294,15 +313,40 @@ export class SignalingClient {
       trustedTokenProof = await computeChallengeProof(verifierHex, challenge.challengeNonce);
     }
 
+    let trustedKeyId: string | undefined;
+    let publicKeySpki: string | undefined;
+    let trustedSignature: string | undefined;
+
+    if (params.useTrustedKey || params.rememberDevice) {
+      const signed = await signTrustedAuthChallenge({
+        challengeNonce: challenge.challengeNonce,
+        requestId,
+        targetDeviceId: params.targetDeviceId,
+        clientId: params.clientId,
+      });
+      if (signed) {
+        publicKeySpki = signed.publicKeySpki;
+        if (params.useTrustedKey) {
+          trustedKeyId = signed.keyId;
+          trustedSignature = signed.signature;
+        }
+      }
+    }
+
     this.send({
       type: 'connect_auth',
-      requestId: challenge.requestId || this.pendingRequestId || `req_${randomHex(6)}`,
+      requestId,
       targetDeviceId: params.targetDeviceId,
       clientId: params.clientId,
+      protocolVersion: PROTOCOL_VERSION,
       sessionProof,
       permanentProof,
       trustedTokenProof,
       trustedTokenId: params.trustedTokenId,
+      trustedKeyId,
+      publicKeySpki,
+      trustedSignature,
+      rememberDevice: params.rememberDevice,
       viewport: currentPhoneViewport(),
     });
   }
