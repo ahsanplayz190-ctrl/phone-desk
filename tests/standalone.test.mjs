@@ -36,6 +36,11 @@ test('web/ has zero workspace @phonedesk/shared imports and includes vercel.json
       false,
       `Found forbidden workspace import in ${file}`,
     );
+    assert.equal(
+      /\bBuffer\b|\brequire\s*\(|from\s+['"]node:/.test(content),
+      false,
+      `Found forbidden Node-only API in browser source ${file}`,
+    );
   }
 });
 

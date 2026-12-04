@@ -174,21 +174,20 @@ export async function computeChallengeProof(
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
-  if (typeof Buffer !== 'undefined') {
-    return Buffer.from(bytes).toString('base64');
-  }
+  const chunkSize = 0x8000;
   let bin = '';
-  for (let i = 0; i < bytes.length; i++) {
-    bin += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    bin += String.fromCharCode(...chunk);
   }
-  return btoa(bin);
+  return globalThis.btoa(bin);
 }
 
 export function base64ToBytes(b64: string): Uint8Array {
-  if (typeof Buffer !== 'undefined') {
-    return new Uint8Array(Buffer.from(b64, 'base64'));
-  }
-  const bin = atob(b64);
+  const normalized = b64.replace(/-/g, '+').replace(/_/g, '/').replace(/\s+/g, '');
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  const padded = normalized + '='.repeat(padLen);
+  const bin = globalThis.atob(padded);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) {
     out[i] = bin.charCodeAt(i);
